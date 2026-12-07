@@ -5,16 +5,15 @@
 cff-version: 1.2.0
 message: If you use this software, please cite it as below.
 title: civic-link
-abstract: 'MCP server for CIViC (Clinical Interpretation of Variants in Cancer): molecular
-  profiles, variants, evidence items and assertions from the live CIViC GraphQL API (research
-  use only).'
+abstract: 'MCP server for CIViC (Clinical Interpretation of Variants in Cancer): molecular profiles, variants,
+  publication-backed evidence items and AMP-tiered assertions, via the live CIViC GraphQL API.'
 type: software
 authors:
 - family-names: Popp
   given-names: Bernt
   email: bernt.popp@charite.de
   affiliation: Charité – Universitätsmedizin Berlin
-version: 0.3.2
+version: 0.3.3
 license: MIT
 repository-code: https://github.com/berntpopp/civic-link
 url: https://genefoundry.org
@@ -32,4 +31,4 @@ keywords:
 - model-context-protocol
 - precision-oncology
 - somatic-variants
-date-released: '2026-11-26'
+date-released: '2026-12-03'
