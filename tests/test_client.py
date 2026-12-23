@@ -200,3 +200,23 @@ async def test_concurrent_identical_calls_share_one_upstream_request(
     route = respx_mock.post(GRAPHQL_PATH).mock(side_effect=slow)
     results = await asyncio.gather(*(client.graphql(DOC, VARS) for _ in range(3)))
     assert route.call_count == 1 and all(r == OK["data"] for r in results)
+
+
+@respx.mock(base_url=BASE)
+async def test_redirect_loop_is_upstream_unavailable(
+    respx_mock: respx.MockRouter, client: CivicClient
+) -> None:
+    respx_mock.route().mock(return_value=httpx.Response(302, headers={"location": "/loop"}))
+    with pytest.raises(UpstreamUnavailableError):
+        await client.graphql(DOC, VARS)
+
+
+@respx.mock(base_url=BASE)
+async def test_cache_is_bounded_by_bytes_not_entries(respx_mock: respx.MockRouter) -> None:
+    c = CivicClient(fast_settings().model_copy(update={"cache_max_bytes": 100}))
+    respx_mock.route().mock(return_value=httpx.Response(200, json=OK))
+    for i in range(5):
+        await c.graphql(DOC, {**VARS, "n": i})
+    assert 0 < c._cache_bytes <= 100 and 0 < len(c._cache) < 5
+    assert c._cache_bytes == sum(entry[2] for entry in c._cache.values())
+    await c.aclose()

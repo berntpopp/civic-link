@@ -15,6 +15,7 @@ import io
 import re
 from typing import Any
 
+from civic_link.exceptions import UpstreamSchemaError
 from civic_link.mcp.untrusted_content import fence_untrusted_text
 
 SITE = "https://civicdb.org"
@@ -86,9 +87,22 @@ COUNTS_NOTE = (
 
 
 def hgvs_key(value: str) -> str:
-    """HGVS match key: case-insensitive, accession version ignored."""
+    """HGVS match key: case-insensitive, accession version ignored.
+
+    A chromosome keeps its version: it names the assembly, and the same position on another
+    assembly is another variant (NC_000007.13 is GRCh37, NC_000007.14 is GRCh38).
+    """
     acc, _, change = value.strip().partition(":")
-    return f"{acc.split('.')[0]}:{change}".upper()
+    if not acc.upper().startswith("NC_"):
+        acc = acc.split(".")[0]
+    return f"{acc}:{change}".upper()
+
+
+def _hgvs_keys(value: str) -> list[str]:
+    """Index keys for one expression; a chromosome also answers without its version."""
+    key = hgvs_key(value)
+    acc, _, change = key.partition(":")
+    return list(dict.fromkeys([key, f"{acc.split('.')[0]}:{change}"]))
 
 
 VariantIndex = dict[str, dict[str, list[dict[str, Any]]]]
@@ -107,10 +121,17 @@ def variant_index(text: str) -> VariantIndex:
             "single_variant_molecular_profile_id": int(mp) if mp.isdigit() else None,
         }
         keys = [("clinvar", c.strip()) for c in (row.get("clinvar_ids") or "").split(",")]
-        keys += [("hgvs", hgvs_key(h)) for h in (row.get("hgvs_descriptions") or "").split(",")]
+        for expression in (row.get("hgvs_descriptions") or "").split(","):
+            if expression.strip():
+                keys += [("hgvs", key) for key in _hgvs_keys(expression)]
         for kind, key in keys:
             if key and (kind == "hgvs" or key.isdigit()):
                 index[kind].setdefault(key, []).append(hit)
+    if not index["clinvar"] or not index["hgvs"]:
+        # An error page or a renamed column is not "no variant matches": never cache it.
+        raise UpstreamSchemaError(
+            "CIViC's nightly variant summary is not the expected table.", field="response"
+        )
     return index
 
 

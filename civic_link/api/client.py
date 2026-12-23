@@ -114,8 +114,9 @@ class CivicClient:
             max_redirects=MAX_REDIRECTS,
             event_hooks={"request": [guard]},
         )
-        self._cache: OrderedDict[str, tuple[float, tuple[Any, float]]] = OrderedDict()
-        self._inflight: dict[str, asyncio.Future[tuple[Any, float]]] = {}
+        self._cache: OrderedDict[str, tuple[float, tuple[Any, float], int]] = OrderedDict()
+        self._cache_bytes = 0
+        self._inflight: dict[str, asyncio.Future[tuple[Any, float, int]]] = {}
         self.upstream_requests = 0
         self.cache_hits = 0
 
@@ -126,20 +127,31 @@ class CivicClient:
     def _cache_get(self, key: str) -> tuple[Any, float] | None:
         hit = self._cache.get(key)
         if hit is None or hit[0] < time.monotonic():
-            self._cache.pop(key, None)
+            self._cache_drop(key)
             return None
         self._cache.move_to_end(key)
         self.cache_hits += 1
         return hit[1]
 
-    def _cache_put(self, key: str, value: tuple[Any, float]) -> None:
-        self._cache[key] = (time.monotonic() + self.settings.cache_ttl_s, value)
-        while len(self._cache) > self.settings.cache_maxsize:
-            self._cache.popitem(last=False)
+    def _cache_drop(self, key: str) -> None:
+        old = self._cache.pop(key, None)
+        if old is not None:
+            self._cache_bytes -= old[2]
 
-    async def _once(self, key: str, fetch: Callable[[], Awaitable[Any]]) -> Any:
-        async def timed() -> tuple[Any, float]:
-            return await fetch(), time.time()
+    def _cache_put(self, key: str, value: tuple[Any, float], size: int) -> None:
+        self._cache_drop(key)
+        self._cache[key] = (time.monotonic() + self.settings.cache_ttl_s, value, size)
+        self._cache_bytes += size
+        while self._cache and (
+            len(self._cache) > self.settings.cache_maxsize
+            or self._cache_bytes > self.settings.cache_max_bytes
+        ):
+            self._cache_drop(next(iter(self._cache)))
+
+    async def _once(self, key: str, fetch: Callable[[], Awaitable[tuple[Any, int]]]) -> Any:
+        async def timed() -> tuple[Any, float, int]:
+            value, size = await fetch()
+            return value, time.time(), size
 
         hit = self._cache_get(key)
         if hit is None:
@@ -148,14 +160,15 @@ class CivicClient:
             if task is None:
                 task = self._inflight[key] = asyncio.ensure_future(timed())
                 task.add_done_callback(lambda done: self._settle(key, done))
-            hit = await asyncio.shield(task)
+            hit = (await asyncio.shield(task))[:2]
         note_fetch(hit[1])
         return hit[0]
 
-    def _settle(self, key: str, task: asyncio.Future[tuple[Any, float]]) -> None:
+    def _settle(self, key: str, task: asyncio.Future[tuple[Any, float, int]]) -> None:
         self._inflight.pop(key, None)
         if not task.cancelled() and task.exception() is None:
-            self._cache_put(key, task.result())
+            value, fetched_at, size = task.result()
+            self._cache_put(key, (value, fetched_at), size)
 
     async def graphql(
         self,
@@ -171,7 +184,7 @@ class CivicClient:
         body = {"query": document, "variables": dict(variables)}
         key = "POST " + json.dumps(body, sort_keys=True, default=str)
 
-        async def fetch() -> dict[str, Any]:
+        async def fetch() -> tuple[dict[str, Any], int]:
             response = await self._request("POST", GRAPHQL_PATH, json=body)
             try:
                 payload = response.json()
@@ -189,7 +202,7 @@ class CivicClient:
             data = payload.get("data")
             if not isinstance(data, dict):
                 raise UpstreamSchemaError("CIViC returned no data object.", field="response")
-            return data
+            return data, len(response.content)
 
         result: dict[str, Any] = await self._once(key, fetch)
         return result
@@ -197,8 +210,9 @@ class CivicClient:
     async def get_text(self, path: str) -> str:
         """GET a same-origin download (e.g. a nightly TSV) as text."""
 
-        async def fetch() -> str:
-            return (await self._request("GET", path)).text
+        async def fetch() -> tuple[str, int]:
+            response = await self._request("GET", path)
+            return response.text, len(response.content)
 
         result: str = await self._once("GET " + path, fetch)
         return result
@@ -220,7 +234,7 @@ class CivicClient:
                     max_bytes=self.settings.max_response_bytes,
                     **kwargs,
                 )
-            except httpx.TimeoutException, httpx.TransportError:
+            except httpx.RequestError:  # timeout, transport, redirect loop, bad encoding
                 response = None
                 continue
             if response.status_code not in _RETRY_STATUS:
