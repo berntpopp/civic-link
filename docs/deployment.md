@@ -92,6 +92,7 @@ transport guard and browser CORS are independent controls.
 | `CIVIC_LINK_CIVIC__BACKOFF_BASE_S` | `2.0` | Backoff base (seconds). |
 | `CIVIC_LINK_CIVIC__MAX_RESPONSE_BYTES` | `16777216` | Hard cap on one upstream body (fail closed). |
 | `CIVIC_LINK_CIVIC__CACHE_TTL_S` | `900` | In-process response cache TTL. |
+| `CIVIC_LINK_CIVIC__CACHE_MAX_BYTES` | `16777216` | Cache budget in raw response bytes; oldest entries are evicted first. |
 | `CIVIC_LINK_CIVIC__CACHE_MAXSIZE` | `512` | In-process response cache entries. |
 
 **Why 0.3 s.** CIViC publishes no request limit (none found 2026-11-20); 0.3 s spacing

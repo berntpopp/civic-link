@@ -9,9 +9,15 @@ import pytest
 import respx
 
 from civic_link.api.client import GRAPHQL_PATH
-from civic_link.exceptions import AmbiguousQueryError, InvalidInputError, NotFoundError
+from civic_link.exceptions import (
+    AmbiguousQueryError,
+    InvalidInputError,
+    NotFoundError,
+    UpstreamSchemaError,
+)
 from civic_link.service import CivicService
-from civic_link.shaping import CODE_MATCH, NAME_MATCH, NO_ACCEPTED
+from civic_link.shaping import CODE_MATCH, NAME_MATCH, NO_ACCEPTED, hgvs_key, variant_index
+from tests.conftest import FX
 
 
 def _sent(router: respx.MockRouter, op: str) -> list[dict[str, object]]:
@@ -312,3 +318,25 @@ async def test_graphql_error_on_a_filter_names_the_tool_parameter(
     with pytest.raises(InvalidInputError) as err:
         await civic_service.search_assertions(disease="DOID:1909")
     assert err.value.extra["field"] == "disease"
+
+
+@pytest.mark.parametrize(
+    "body", ["<!doctype html><title>CIViC</title>", "id\tname\n12\tV600E\n", ""]
+)
+def test_a_page_that_is_not_the_variant_table_is_a_schema_error(body: str) -> None:
+    with pytest.raises(UpstreamSchemaError):
+        variant_index(body)
+
+
+def test_genomic_hgvs_matches_only_its_own_assembly() -> None:
+    index = variant_index((FX / "variant_summaries.tsv").read_text())["hgvs"]
+
+    def names(value: str) -> list[str]:
+        return [hit["name"] for hit in index.get(hgvs_key(value), [])]
+
+    assert names("NC_000007.13:g.140453136A>T") == names("NC_000007.14:g.140753336A>T")
+    assert "BRAF V600E" in names("NC_000007.14:g.140753336A>T")
+    # a GRCh37 position under the GRCh38 accession is a different variant
+    assert names("NC_000007.14:g.140453136A>T") == []
+    assert "BRAF V600E" in names("NC_000007:g.140453136A>T")  # unversioned still answers
+    assert names("NM_004333.6:c.1799T>A") == names("NM_004333.4:c.1799T>A") != []
